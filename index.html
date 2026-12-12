@@ -500,15 +500,27 @@ select:focus{outline:none}
   }
 
   /* ---------------- 存储 ---------------- */
+  /* 只解析一次：原来每次输入预览都 JSON.parse + 归一化全量记录，条数多了按键会发涩 */
+  var recCache = null;
   function getAll() {
+    if (recCache) return recCache;
     var list;
     try { list = JSON.parse(localStorage.getItem(K_REC) || '[]') } catch (e) { list = [] }
     if (!Array.isArray(list)) list = [];
-    return list.filter(function (r) { return r && r.date && !isNaN(parseFloat(r.reading)) })
+    recCache = list.filter(function (r) { return r && r.date && !isNaN(parseFloat(r.reading)) })
       .map(normalize)
       .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0 });
+    return recCache;
   }
-  function saveAll(list) { localStorage.setItem(K_REC, JSON.stringify(list)) }
+  function saveAll(list) {
+    try {
+      localStorage.setItem(K_REC, JSON.stringify(list));
+      recCache = null;
+      return true;
+    } catch (e) {
+      return false;   // 存储写满 / 隐私模式：交给调用方提示，不能假装存住了
+    }
+  }
   function normalize(r) {
     var tos = Array.isArray(r.tos) ? r.tos : (r.to ? [r.to] : []);
     var legs;
@@ -540,13 +552,13 @@ select:focus{outline:none}
     };
   }
   function upsert(rec) {
-    var list = getAll();
+    var list = getAll().slice();
     var i = list.findIndex(function (r) { return r.date === rec.date });
     if (i >= 0) list[i] = rec; else list.push(rec);
-    saveAll(list);
+    return saveAll(list);
   }
   function removeByDate(date) {
-    saveAll(getAll().filter(function (r) { return r.date !== date }));
+    return saveAll(getAll().filter(function (r) { return r.date !== date }));
   }
   function getVehicle() {
     var v = {};
@@ -697,6 +709,8 @@ select:focus{outline:none}
 
   /* ---------------- 记录页 ---------------- */
   var curDate = todayStr();
+  var curPage = 'record';      // 当前在哪个页面，用于离开记录页前的未保存提醒
+  var formDirty = false;       // 记录页有没保存的改动
   var legRows = [];
   var MAX_LEG = 4;
   var curScope = 'out';   // out=市外用车（市·区县下拉） in=市内用车（手填地点）
@@ -896,13 +910,14 @@ select:focus{outline:none}
     });
 
     rtBtn.classList.toggle('on', !!leg.round);
-    rtBtn.addEventListener('click', function () { rtBtn.classList.toggle('on') });
+    rtBtn.addEventListener('click', function () { rtBtn.classList.toggle('on'); formDirty = true });
 
     var L = {
       toRow: toRow, toLabel: toLabel, toBtn: toBtn, rtBtn: rtBtn, city: city, area: area, toText: toText,
       userRow: userRow, userLabel: userLabel, userSel: userSel, nameRow: nameRow, nameInput: nameInput
     };
     toBtn.addEventListener('click', function () {
+      formDirty = true;
       if (L === legRows[0]) addLeg({
         to: '',
         user: userFromSelect(legRows[0].userSel, legRows[0].nameInput),
@@ -980,6 +995,7 @@ select:focus{outline:none}
     $('btnDel').classList.toggle('hidden', !rec);
     fitReading();
     updatePreview();
+    formDirty = false;
   }
 
   function saveRecord() {
@@ -1004,7 +1020,7 @@ select:focus{outline:none}
     var missing = legs.some(function (l) { return !l.user });
     if (missing) { toast('填一下用车人姓名'); return }
 
-    upsert({
+    var ok = upsert({
       date: date,
       scope: curScope,
       reading: reading,
@@ -1021,6 +1037,7 @@ select:focus{outline:none}
       toll: toNum($('rToll').value),
       note: $('rNote').value.trim()
     });
+    if (!ok) { toast('本机存储写满了，这条没存住，先导出备份再清理旧记录'); return }
     fillRecord(date);
     renderBackupTip(getAll());
     toast('已保存');
@@ -1468,7 +1485,7 @@ select:focus{outline:none}
       var recs = Array.isArray(data) ? data : (data && data.records);
       if (!Array.isArray(recs)) { toast('备份里没有记录'); return }
       if (!confirm('用这份备份覆盖本机记录？共 ' + recs.length + ' 条。')) return;
-      saveAll(recs.map(normalize));
+      if (!saveAll(recs.map(normalize))) { toast('存储写满了，恢复失败，先清理旧记录再试'); return }
       if (data && data.vehicle) setVehicle({
         model: data.vehicle.model || '坦克400',
         plate: data.vehicle.plate || '甘AF18162',
@@ -1512,7 +1529,13 @@ select:focus{outline:none}
   }
 
   /* ---------------- 页面切换 ---------------- */
+  function canLeaveRecord() {
+    if (!formDirty) return true;
+    return confirm('这条记录还没保存，离开会丢掉刚填的内容。确定离开？');
+  }
+
   function showTab(name) {
+    if (curPage === 'record' && name !== 'record' && !canLeaveRecord()) return;
     ['pgRecord', 'pgHistory', 'pgMonthly', 'pgDetail'].forEach(function (id) { $(id).classList.add('hidden') });
     $('tabbar').style.display = '';
     if (name === 'record') { $('pgRecord').classList.remove('hidden'); renderHead(); fillRecord(curDate || todayStr()) }
@@ -1521,6 +1544,7 @@ select:focus{outline:none}
     document.querySelectorAll('.tab').forEach(function (b) {
       b.classList.toggle('on', b.dataset.tab === name);
     });
+    curPage = name;
     window.scrollTo(0, 0);
   }
 
@@ -1529,6 +1553,7 @@ select:focus{outline:none}
     $('pgDetail').classList.remove('hidden');
     $('tabbar').style.display = 'none';
     renderDetail(month);
+    curPage = 'detail';
     window.scrollTo(0, 0);
   }
 
@@ -1540,6 +1565,7 @@ select:focus{outline:none}
       b.addEventListener('click', function () {
         if (curScope === b.getAttribute('data-v')) return;
         setScope(b.getAttribute('data-v'));
+        formDirty = true;
         if (curScope === 'in') $('fromText').focus();
       });
     });
@@ -1548,7 +1574,15 @@ select:focus{outline:none}
       b.addEventListener('click', function () { showTab(b.dataset.tab) });
     });
 
-    $('rDate').addEventListener('change', function () { fillRecord($('rDate').value || todayStr()) });
+    $('rDate').addEventListener('change', function () {
+      var d = this.value || todayStr();
+      if (d !== curDate && formDirty &&
+          !confirm('当前填的内容还没保存，换到 ' + d + ' 会清空。确定换日期？')) {
+        this.value = curDate;
+        return;
+      }
+      fillRecord(d);
+    });
     $('rReading').addEventListener('input', function () { fitReading(); updatePreview() });
 
     $('fuelOn').addEventListener('change', function () {
@@ -1612,6 +1646,13 @@ select:focus{outline:none}
       if (!row) return;
       openDetail(row.getAttribute('data-month'));
     });
+
+    // 记录页的任何改动都标记为「未保存」：换日期、切标签页、进明细前会问一句
+    function markDirty(e) { if (e.target && e.target.id !== 'rDate') formDirty = true }
+    $('pgRecord').addEventListener('input', markDirty);
+    $('pgRecord').addEventListener('change', markDirty);
+    // 另一个标签页改了记录时，丢掉内存里的解析结果
+    window.addEventListener('storage', function () { recCache = null });
 
     // 输入框回车收键盘（含动态添加的姓名输入框）
     document.addEventListener('keydown', function (e) {

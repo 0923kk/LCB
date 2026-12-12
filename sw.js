@@ -1,21 +1,28 @@
 /* 里程本离线缓存：
    - 页面（HTML）走“网络优先”：每次启动先取最新页，取不到再用离线副本 → 以后改版一次就能生效
    - 图标/manifest 走“缓存优先”：省流量、离线可开
+   - 缓存名带 lichengben- 前缀：同域下还有「三合一票据整理」，清理时只删自己的前缀，
+     否则两个 App 会互相把对方的离线缓存删掉
 */
-var CACHE = 'lichengben-v4';
+var PREFIX = 'lichengben-';
+var CACHE = PREFIX + 'v5';
 var FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(
-    caches.open(CACHE).then(function (c) { return c.addAll(FILES) })
+    caches.open(CACHE)
+      .then(function (c) { return Promise.all(FILES.map(function (u) { return c.add(u).catch(function () {}) })) })
       .then(function () { return self.skipWaiting() })
+      .catch(function () { return self.skipWaiting() })
   );
 });
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k !== CACHE }).map(function (k) { return caches.delete(k) }));
+      return Promise.all(keys
+        .filter(function (k) { return k.indexOf(PREFIX) === 0 && k !== CACHE })
+        .map(function (k) { return caches.delete(k) }));
     }).then(function () { return self.clients.claim() })
   );
 });
